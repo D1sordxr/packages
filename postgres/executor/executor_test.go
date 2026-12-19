@@ -168,6 +168,11 @@ func TestExecutorWithErrWrap(t *testing.T) {
 
 	wrapped := NewExecutorWithErrWrap(NewExecutor(nil))
 
+	if _, err := wrapped.Begin(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "postgres.Executor.Begin") {
+		t.Fatalf("Begin(nil pool) = %v, want prefixed error", err)
+	}
+
 	_, err := wrapped.GetTxExecutor(context.Background())
 	if !errors.Is(err, ErrTxNotFoundInContext) {
 		t.Fatalf("GetTxExecutor() = %v, want wrapping %v", err, ErrTxNotFoundInContext)

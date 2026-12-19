@@ -2,9 +2,45 @@ package postgres
 
 import (
 	"context"
+	"log/slog"
+	"os"
 	"testing"
 	"time"
 )
+
+const dsnEnv = "PACKAGES_TEST_POSTGRES_DSN"
+
+func TestNewPoolAndPoolComponentIntegration(t *testing.T) {
+	dsn := os.Getenv(dsnEnv)
+	if dsn == "" {
+		t.Skipf("%s is not set", dsnEnv)
+	}
+
+	pool, err := NewPool(context.Background(), &Config{
+		DSN:            dsn,
+		MaxConns:       4,
+		ConnectTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewPool() = %v", err)
+	}
+
+	comp := NewPoolComponent(pool, slog.New(slog.DiscardHandler), 10*time.Millisecond)
+	done := make(chan error, 1)
+	go func() { done <- comp.Start(context.Background()) }()
+
+	time.Sleep(35 * time.Millisecond)
+
+	if err = comp.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() = %v", err)
+	}
+	if err = <-done; err != nil {
+		t.Fatalf("Start() = %v", err)
+	}
+	if err = pool.Ping(context.Background()); err == nil {
+		t.Fatal("pool still usable after Shutdown")
+	}
+}
 
 func TestNewPoolValidationAndErrors(t *testing.T) {
 	t.Parallel()

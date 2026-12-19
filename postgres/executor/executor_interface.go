@@ -11,6 +11,7 @@ import (
 
 // Executor ...
 type Executor interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
 	GetExecutor(ctx context.Context) QueryExecutor
 	GetPoolExecutor() *pgxpool.Pool
 	GetTxExecutor(ctx context.Context) (pgx.Tx, error)

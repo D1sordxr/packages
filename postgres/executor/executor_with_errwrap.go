@@ -22,6 +22,16 @@ func NewExecutorWithErrWrap(base Executor) Executor {
 	return &ExecutorWithErrWrap{_base: base}
 }
 
+// Begin implements Executor.
+func (_d *ExecutorWithErrWrap) Begin(arg0 context.Context) (t1 pgx.Tx, err error) {
+	const op = "postgres.Executor.Begin"
+	t1, err = _d._base.Begin(arg0)
+	if err != nil {
+		err = fmt.Errorf("%s: %w", op, err)
+	}
+	return
+}
+
 // ExecBatch implements Executor.
 func (_d *ExecutorWithErrWrap) ExecBatch(arg0 context.Context, arg1 *pgx.Batch) (err error) {
 	const op = "postgres.Executor.ExecBatch"

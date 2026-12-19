@@ -76,6 +76,9 @@ func (c *Consumer) Start(ctx context.Context) error {
 	if c.conn == nil {
 		return fmt.Errorf("%s: queue %q: connection is nil", op, c.cfg.Queue)
 	}
+	if c.handler == nil {
+		return fmt.Errorf("%s: queue %q: handler is nil", op, c.cfg.Queue)
+	}
 
 	deliveries, err := c.subscribe(ctx)
 	if err != nil {

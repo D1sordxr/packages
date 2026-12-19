@@ -57,9 +57,6 @@ linters:
     rules:
       - linters: [revive]
         text: "should have comment|package-comments|unused-parameter"
-      - linters: [revive]
-        text: "stutters"
-        path: postgres/executor/executor\.go
       - linters: [gosec]
         path: _test\.go
 

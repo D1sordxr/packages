@@ -15,7 +15,7 @@ const rollbackTimeout = 5 * time.Second
 // If ctx already carries a transaction, fn joins it: commit and rollback are
 // up to whoever started it. An error returned by fn or a panic rolls the
 // transaction back.
-func (m *ManagerImpl) WithTransaction(ctx context.Context, fn func(context.Context) error) error {
+func (m *Impl) WithTransaction(ctx context.Context, fn func(context.Context) error) error {
 	_, err := m.GetTxExecutor(ctx)
 	switch {
 	case err == nil:
@@ -24,7 +24,7 @@ func (m *ManagerImpl) WithTransaction(ctx context.Context, fn func(context.Conte
 		return err
 	}
 
-	tx, err := m.GetPoolExecutor().Begin(ctx)
+	tx, err := m.Begin(ctx)
 	if err != nil {
 		return err
 	}

@@ -31,7 +31,7 @@ func Lookup[T any](ctx context.Context) (T, bool) {
 }
 
 func Value[T any](ctx context.Context) (T, error) {
-	const op = "pkg.ctxutil.Value"
+	const op = "ctxutil.Value"
 
 	if v, ok := Lookup[T](ctx); ok {
 		return v, nil

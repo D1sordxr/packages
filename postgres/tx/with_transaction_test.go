@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/D1sordxr/packages/postgres"
@@ -176,5 +177,24 @@ func TestIsTxOutsideTransaction(t *testing.T) {
 
 	if err := f.tx.IsTx(context.Background()); !errors.Is(err, exec.ErrTxNotFoundInContext) {
 		t.Fatalf("IsTx() = %v, want %v", err, exec.ErrTxNotFoundInContext)
+	}
+}
+
+func TestExecBatchInsideTransaction(t *testing.T) {
+	f := setup(t)
+
+	err := f.tx.WithTransaction(context.Background(), func(ctx context.Context) error {
+		b := &pgx.Batch{}
+		b.Queue(`INSERT INTO tx_test (v) VALUES ($1)`, 10)
+		b.Queue(`INSERT INTO tx_test (v) VALUES ($1)`, 20)
+		b.Queue(`INSERT INTO tx_test (v) VALUES ($1)`, 30)
+		return f.exec.ExecBatch(ctx, b)
+	})
+	if err != nil {
+		t.Fatalf("WithTransaction(ExecBatch) = %v", err)
+	}
+
+	if got := f.count(t.Context(), t); got != 3 {
+		t.Fatalf("rows = %d, want 3", got)
 	}
 }

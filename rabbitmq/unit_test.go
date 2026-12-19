@@ -126,6 +126,11 @@ func TestNilConnectionGuards(t *testing.T) {
 	if err := consumer.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Consumer(nil).Shutdown() = %v, want nil", err)
 	}
+
+	nilHandlerConsumer := NewConsumer(&amqp.Connection{}, ConsumerConfig{Queue: "q"}, nil, nil)
+	if err := nilHandlerConsumer.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "handler is nil") {
+		t.Fatalf("Consumer(nil handler).Start() = %v, want handler is nil error", err)
+	}
 }
 
 func TestConsumerSafeHandleRecoversPanic(t *testing.T) {

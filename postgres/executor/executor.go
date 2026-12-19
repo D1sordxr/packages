@@ -12,35 +12,41 @@ import (
 	"github.com/D1sordxr/packages/ctxutil"
 )
 
-//go:generate ifacemaker -f *.go -s ExecutorImpl -i Executor -p executor -o executor_interface.go
+//go:generate ifacemaker -f *.go -s Impl -i Executor -p executor -o executor_interface.go
 
 //go:generate gowrap gen -g -p . -i Executor -t ../../gowrap/errwrap.tmpl -o executor_with_errwrap.go -v "OpPrefix=postgres.Executor"
 
-// ExecutorImpl resolves a query executor from ctx: the transaction if one
+// Impl resolves a query executor from ctx: the transaction if one
 // is stored in ctx, the pool otherwise.
-// noinspection GoNameStartsWithPackageName
-type ExecutorImpl struct {
+type Impl struct {
 	pool *pgxpool.Pool
 }
 
-func NewExecutor(pool *pgxpool.Pool) *ExecutorImpl {
-	return &ExecutorImpl{
+func NewExecutor(pool *pgxpool.Pool) *Impl {
+	return &Impl{
 		pool: pool,
 	}
 }
 
-func (e *ExecutorImpl) GetExecutor(ctx context.Context) QueryExecutor {
+func (e *Impl) Begin(ctx context.Context) (pgx.Tx, error) {
+	if e.pool == nil {
+		return nil, errors.New("pool is nil")
+	}
+	return e.pool.Begin(ctx)
+}
+
+func (e *Impl) GetExecutor(ctx context.Context) QueryExecutor {
 	if tx, ok := ctxutil.Lookup[pgx.Tx](ctx); ok {
 		return tx
 	}
 	return e.pool
 }
 
-func (e *ExecutorImpl) GetPoolExecutor() *pgxpool.Pool {
+func (e *Impl) GetPoolExecutor() *pgxpool.Pool {
 	return e.pool
 }
 
-func (e *ExecutorImpl) GetTxExecutor(ctx context.Context) (pgx.Tx, error) {
+func (e *Impl) GetTxExecutor(ctx context.Context) (pgx.Tx, error) {
 	tx, err := ctxutil.Value[pgx.Tx](ctx)
 	if err != nil {
 		if errors.Is(err, ctxutil.ErrNotFoundInContext) {
@@ -51,7 +57,7 @@ func (e *ExecutorImpl) GetTxExecutor(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
-func (e *ExecutorImpl) InjectTxExecutor(ctx context.Context, tx pgx.Tx) (context.Context, error) {
+func (e *Impl) InjectTxExecutor(ctx context.Context, tx pgx.Tx) (context.Context, error) {
 	if tx == nil {
 		return ctx, errors.New("transaction is nil")
 	}
@@ -61,7 +67,7 @@ func (e *ExecutorImpl) InjectTxExecutor(ctx context.Context, tx pgx.Tx) (context
 	return ctxutil.WithValue[pgx.Tx](ctx, tx), nil
 }
 
-func (e *ExecutorImpl) ExecBatch(ctx context.Context, batch *pgx.Batch) (err error) {
+func (e *Impl) ExecBatch(ctx context.Context, batch *pgx.Batch) (err error) {
 	if batch == nil || batch.Len() == 0 {
 		return nil
 	}
