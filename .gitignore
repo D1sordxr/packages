@@ -1,3 +1,9 @@
-.idea
-/cmd
-/log/test-logger/
+.idea/
+CLAUDE.md
+
+*.test
+*.out
+coverage.*
+
+go.work
+go.work.sum

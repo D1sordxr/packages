@@ -1,0 +1,68 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  enable:
+    - asasalint
+    - bodyclose
+    - canonicalheader
+    - contextcheck
+    - durationcheck
+    - errchkjson
+    - errname
+    - errorlint
+    - exhaustive
+    - exptostd
+    - fatcontext
+    - gocritic
+    - gocyclo
+    - gosec
+    - makezero
+    - misspell
+    - modernize
+    - nilerr
+    - nilnesserr
+    - noctx
+    - nolintlint
+    - nosprintfhostport
+    - perfsprint
+    - prealloc
+    - predeclared
+    - recvcheck
+    - revive
+    - sloglint
+    - thelper
+    - tparallel
+    - unconvert
+    - unparam
+    - unqueryvet
+    - usestdlibvars
+    - usetesting
+    - wastedassign
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    gocyclo:
+      min-complexity: 20
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    sloglint:
+      no-mixed-args: true
+  exclusions:
+    generated: lax
+    rules:
+      - linters: [revive]
+        text: "should have comment|package-comments|unused-parameter"
+      - linters: [revive]
+        text: "stutters"
+        path: postgres/executor/executor\.go
+      - linters: [gosec]
+        path: _test\.go
+
+issues:
+  max-issues-per-linter: 100
+  max-same-issues: 5

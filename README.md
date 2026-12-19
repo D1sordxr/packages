@@ -1,5 +1,7 @@
 # packages
 
+English · [Русский](README.ru.md)
+
 Reusable infrastructure for Go services: application lifecycle, PostgreSQL pool with
 context-bound transactions, RabbitMQ, Redis, HTTP server, cron workers, Kafka and logging helpers.
 
@@ -249,7 +251,8 @@ v0.3.0 rewrites the PostgreSQL part and raises the Go version; the rest is new.
 ## Development
 
 ```sh
-go test -race ./...
+go test -race -shuffle=on ./...
+golangci-lint run ./...
 ```
 
 Integration tests of `postgres/tx`, `rabbitmq` and `redis` run only when the services are available:
