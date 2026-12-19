@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 )
 
 const defaultShutdownTimeout = 15 * time.Second
 
 var ErrShutdownTimeout = errors.New("timed out waiting for components to stop")
+
+type noopLogger struct{}
+
+func (noopLogger) Info(string, ...any)  {}
+func (noopLogger) Error(string, ...any) {}
 
 type Option func(*App)
 
@@ -34,16 +38,29 @@ type App struct {
 }
 
 func New(log Logger, components ...Component) *App {
+	if log == nil {
+		log = noopLogger{}
+	}
+
+	filtered := make([]Component, 0, len(components))
+	for _, c := range components {
+		if c != nil {
+			filtered = append(filtered, c)
+		}
+	}
+
 	return &App{
 		log:             log,
-		components:      components,
+		components:      filtered,
 		shutdownTimeout: defaultShutdownTimeout,
 	}
 }
 
 func (a *App) With(opts ...Option) *App {
 	for _, opt := range opts {
-		opt(a)
+		if opt != nil {
+			opt(a)
+		}
 	}
 	return a
 }
@@ -51,45 +68,71 @@ func (a *App) With(opts ...Option) *App {
 func (a *App) Run(ctx context.Context) error {
 	a.log.Info("App starting", "components", len(a.components))
 
-	errGroup, groupCtx := errgroup.WithContext(ctx)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		runErrs  []error
+		failed   = make(chan struct{})
+		failOnce sync.Once
+	)
+
 	for _, component := range a.components {
 		c := component
-		errGroup.Go(func() error {
-			if err := c.Start(groupCtx); err != nil {
-				return fmt.Errorf("component %T: %w", c, err)
+		wg.Go(func() {
+			if err := c.Start(runCtx); err != nil {
+				errMu.Lock()
+				runErrs = append(runErrs, fmt.Errorf("component %T: %w", c, err))
+				errMu.Unlock()
+
+				cancelRun()
+				failOnce.Do(func() { close(failed) })
 			}
-			return nil
 		})
 	}
 
-	stopped := make(chan error, 1)
-	go func() { stopped <- errGroup.Wait() }()
+	stopped := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(stopped)
+	}()
 
-	var (
-		runErr  error
-		drained bool
-	)
-
+	var drained bool
 	select {
-	case err := <-stopped:
+	case <-stopped:
 		drained = true
+		errMu.Lock()
+		err := errors.Join(runErrs...)
+		errMu.Unlock()
 		if err != nil {
-			runErr = err
 			a.log.Error("App component failed", "error", err.Error())
 		} else {
 			a.log.Info("All app components stopped on their own")
 		}
+	case <-failed:
+		errMu.Lock()
+		err := errors.Join(runErrs...)
+		errMu.Unlock()
+		a.log.Error("App component failed", "error", err.Error())
 	case <-ctx.Done():
 		a.log.Info("App received a terminate signal")
 	}
 
-	return errors.Join(runErr, a.shutdown(stopped, drained))
+	shutdownErr := a.shutdown(ctx, stopped, drained)
+
+	errMu.Lock()
+	runErr := errors.Join(runErrs...)
+	errMu.Unlock()
+
+	return errors.Join(runErr, shutdownErr)
 }
 
-func (a *App) shutdown(stopped <-chan error, drained bool) error {
+func (a *App) shutdown(ctx context.Context, stopped <-chan struct{}, drained bool) error {
 	a.log.Info("App shutting down")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.shutdownTimeout)
 	defer cancel()
 
 	errs := make([]error, 0, len(a.components)+1)
@@ -101,12 +144,13 @@ func (a *App) shutdown(stopped <-chan error, drained bool) error {
 
 	if !drained {
 		select {
-		case err := <-stopped:
-			if err != nil {
-				errs = append(errs, err)
+		case <-stopped:
+		default:
+			select {
+			case <-stopped:
+			case <-shutdownCtx.Done():
+				errs = append(errs, ErrShutdownTimeout)
 			}
-		case <-shutdownCtx.Done():
-			errs = append(errs, ErrShutdownTimeout)
 		}
 	}
 

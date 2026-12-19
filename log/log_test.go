@@ -198,7 +198,8 @@ func TestWrapMergesFieldsAndKeepsChain(t *testing.T) {
 		t.Fatalf("fields = %v", fields)
 	}
 
-	if inner.(*FieldsError).fields["attempt"] != 1 {
+	innerFields, ok := errors.AsType[*FieldsError](inner)
+	if !ok || innerFields.fields["attempt"] != 1 {
 		t.Fatal("Wrap modified the fields of the inner error")
 	}
 }
@@ -242,5 +243,99 @@ func TestFieldsWithoutInjectDoesNotAllocate(t *testing.T) {
 
 	if allocs := testing.AllocsPerRun(100, func() { _ = Fields(ctx) }); allocs != 0 {
 		t.Fatalf("Fields() without Inject allocates %v times, want 0", allocs)
+	}
+}
+
+func TestNewRejectsNilWriter(t *testing.T) {
+	t.Parallel()
+
+	if _, err := New(Config{}, nil); err == nil {
+		t.Fatal("New(cfg, nil) = nil, want error")
+	}
+}
+
+func TestNewAddSourceAndDiscard(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	logger, err := New(Config{AddSource: true}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logger.Info("with source")
+	records := decode(t, &buf)
+	if len(records) != 1 || records[0]["source"] == nil {
+		t.Fatalf("records = %v, want source field", records)
+	}
+
+	Discard().Error("dropped")
+}
+
+func TestWrapEdgeCasesAndFieldsErrorSafety(t *testing.T) {
+	t.Parallel()
+
+	if err := Wrap("op", nil, Fld{"k": "v"}); err != nil {
+		t.Fatalf("Wrap(nil) = %v, want nil", err)
+	}
+
+	err := Wrap("", errNotFound, Fld{"id": 1})
+	if err.Error() != "not found" {
+		t.Fatalf("Wrap empty msg = %q, want %q", err.Error(), "not found")
+	}
+	if !errors.Is(err, errNotFound) {
+		t.Fatal("errors.Is lost original error")
+	}
+
+	var nilFE *FieldsError
+	if nilFE.Error() != "" || nilFE.Unwrap() != nil || nilFE.Fields() != nil || nilFE.LogValue().Kind() != slog.KindAny {
+		t.Fatalf("nil *FieldsError methods misbehaved")
+	}
+
+	zeroFE := &FieldsError{}
+	if zeroFE.Error() != "" {
+		t.Fatalf("zero FieldsError.Error() = %q, want empty", zeroFE.Error())
+	}
+
+	var buf bytes.Buffer
+	logger, buildErr := New(Config{}, &buf)
+	if buildErr != nil {
+		t.Fatal(buildErr)
+	}
+	fe, _ := errors.AsType[*FieldsError](err)
+	logger.Error("direct", slog.Any("err", fe))
+	records := decode(t, &buf)
+	group, ok := records[0]["err"].(map[string]any)
+	if !ok || group["msg"] != "not found" || group["id"] != float64(1) {
+		t.Fatalf("direct LogValue record = %v", records[0])
+	}
+}
+
+func TestContextHandlerWithGroupAndNilSafety(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	logger, err := New(Config{}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := Inject(context.Background(), "request_id", "r1")
+	Add(ctx) // empty add is a no-op
+	logger.WithGroup("req").InfoContext(ctx, "grouped")
+
+	records := decode(t, &buf)
+	group, ok := records[0]["req"].(map[string]any)
+	if !ok || group["request_id"] != "r1" {
+		t.Fatalf("grouped record = %v", records[0])
+	}
+
+	var nilCtx context.Context
+	Add(nilCtx, "k", "v")
+	if got := Fields(nilCtx); got != nil {
+		t.Fatalf("Fields(nil) = %v, want nil", got)
+	}
+	if err := NewContextHandler(nil).Handle(nilCtx, slog.Record{}); err != nil {
+		t.Fatalf("Handle(nil) = %v, want nil", err)
 	}
 }

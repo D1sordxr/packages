@@ -21,6 +21,11 @@ func WithValue[T any](ctx context.Context, value T) context.Context {
 // Lookup returns the value of type T stored in ctx. Unlike Value, it does not
 // allocate when the value is missing, so it suits hot paths such as logging.
 func Lookup[T any](ctx context.Context) (T, bool) {
+	if ctx == nil {
+		var zero T
+		return zero, false
+	}
+
 	v, ok := ctx.Value(key[T]{}).(T)
 	return v, ok
 }
@@ -33,8 +38,10 @@ func Value[T any](ctx context.Context) (T, error) {
 	}
 
 	var zero T
-	if val := ctx.Value(key[T]{}); val != nil {
-		return zero, fmt.Errorf("%s: got %T, expected %T: %w", op, val, zero, ErrWrongTypeInContext)
+	if ctx != nil {
+		if val := ctx.Value(key[T]{}); val != nil {
+			return zero, fmt.Errorf("%s: got %T, expected %T: %w", op, val, zero, ErrWrongTypeInContext)
+		}
 	}
 
 	return zero, fmt.Errorf("%s: value of type %T: %w", op, zero, ErrNotFoundInContext)

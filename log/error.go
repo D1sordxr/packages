@@ -19,26 +19,43 @@ type FieldsError struct {
 }
 
 func (e *FieldsError) Error() string {
+	if e == nil || e.err == nil {
+		return ""
+	}
 	return e.err.Error()
 }
 
 func (e *FieldsError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
 	return e.err
 }
 
 // Fields returns a copy of the fields carried by the error.
 func (e *FieldsError) Fields() Fld {
+	if e == nil {
+		return nil
+	}
 	return maps.Clone(e.fields)
 }
 
 // LogValue renders the error as a group of its message and its fields.
 func (e *FieldsError) LogValue() slog.Value {
+	if e == nil {
+		return slog.Value{}
+	}
 	return groupValue(e.Error(), e.fields)
 }
 
 // Wrap prefixes err with msg and attaches fields. Fields of a FieldsError
 // already in the chain are kept; on a key collision the new value wins.
+// Wrap returns nil when err is nil.
 func Wrap(msg string, err error, fields Fld) error {
+	if err == nil {
+		return nil
+	}
+
 	merged := Fld{}
 
 	if inner, ok := errors.AsType[*FieldsError](err); ok {
@@ -47,8 +64,13 @@ func Wrap(msg string, err error, fields Fld) error {
 
 	maps.Copy(merged, fields)
 
+	wrapped := err
+	if msg != "" {
+		wrapped = fmt.Errorf("%s: %w", msg, err)
+	}
+
 	return &FieldsError{
-		err:    fmt.Errorf("%s: %w", msg, err),
+		err:    wrapped,
 		fields: merged,
 	}
 }

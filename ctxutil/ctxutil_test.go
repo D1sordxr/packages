@@ -86,3 +86,36 @@ func TestLookupMissDoesNotAllocate(t *testing.T) {
 		t.Fatalf("Lookup() miss allocates %v times, want 0", allocs)
 	}
 }
+
+func TestNilContext(t *testing.T) {
+	t.Parallel()
+
+	var nilCtx context.Context
+	if got, ok := Lookup[string](nilCtx); ok || got != "" {
+		t.Fatalf("Lookup(nil) = %q, %v, want \"\", false", got, ok)
+	}
+
+	if _, err := Value[string](nilCtx); !errors.Is(err, ErrNotFoundInContext) {
+		t.Fatalf("Value(nil) = %v, want %v", err, ErrNotFoundInContext)
+	}
+}
+
+func TestDistinctTypesDoNotCollide(t *testing.T) {
+	t.Parallel()
+
+	type aliasA string
+	type aliasB string
+
+	ctx := WithValue(context.Background(), aliasA("a"))
+	ctx = WithValue(ctx, aliasB("b"))
+
+	if got, ok := Lookup[aliasA](ctx); !ok || got != "a" {
+		t.Fatalf("Lookup[aliasA] = %q, %v", got, ok)
+	}
+	if got, ok := Lookup[aliasB](ctx); !ok || got != "b" {
+		t.Fatalf("Lookup[aliasB] = %q, %v", got, ok)
+	}
+	if _, ok := Lookup[string](ctx); ok {
+		t.Fatal("Lookup[string] unexpectedly matched defined string type")
+	}
+}

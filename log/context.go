@@ -28,6 +28,10 @@ func Inject(ctx context.Context, args ...any) context.Context {
 // Add appends args to the set created by the nearest Inject. Without one it
 // does nothing.
 func Add(ctx context.Context, args ...any) {
+	if len(args) == 0 {
+		return
+	}
+
 	f, ok := ctxutil.Lookup[*fields](ctx)
 	if !ok {
 		return
@@ -56,6 +60,10 @@ func Fields(ctx context.Context) []any {
 // NewContextHandler wraps h so that every record handled with a context gets
 // the fields stored in that context.
 func NewContextHandler(h slog.Handler) slog.Handler {
+	if h == nil {
+		h = slog.DiscardHandler
+	}
+
 	return contextHandler{Handler: h}
 }
 

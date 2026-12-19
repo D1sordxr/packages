@@ -46,5 +46,8 @@ func (p *Producer) SendMessage(
 }
 
 func (p *Producer) Close() error {
+	if p.Writer == nil {
+		return nil
+	}
 	return p.Writer.Close()
 }

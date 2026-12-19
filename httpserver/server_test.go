@@ -12,12 +12,37 @@ import (
 	"github.com/D1sordxr/packages/app"
 )
 
+func waitAddr(t *testing.T, srv *Server) string {
+	t.Helper()
+
+	for range 200 {
+		if addr := srv.Addr(); addr != nil {
+			return "http://" + addr.String()
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	t.Fatal("server did not start listening")
+	return ""
+}
+
+func httpGet(ctx context.Context, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+
+	return http.DefaultClient.Do(req)
+}
+
 func TestServerServesUntilShutdown(t *testing.T) {
 	t.Parallel()
 
+	inSlow := make(chan struct{})
 	release := make(chan struct{})
 	srv := New(Config{Addr: "127.0.0.1:0"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slow" {
+			close(inSlow)
 			<-release
 		}
 		_, _ = io.WriteString(w, "ok")
@@ -26,19 +51,9 @@ func TestServerServesUntilShutdown(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Start(context.Background()) }()
 
-	var base string
-	for range 100 {
-		if addr := srv.Addr(); addr != nil {
-			base = "http://" + addr.String()
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if base == "" {
-		t.Fatal("server did not start listening")
-	}
+	base := waitAddr(t, srv)
 
-	resp, err := http.Get(base + "/")
+	resp, err := httpGet(context.Background(), base+"/")
 	if err != nil {
 		t.Fatalf("GET / = %v", err)
 	}
@@ -51,13 +66,13 @@ func TestServerServesUntilShutdown(t *testing.T) {
 	// A request in flight during Shutdown is completed.
 	slow := make(chan error, 1)
 	go func() {
-		resp, err := http.Get(base + "/slow")
+		resp, err := httpGet(context.Background(), base+"/slow")
 		if err == nil {
 			_ = resp.Body.Close()
 		}
 		slow <- err
 	}()
-	time.Sleep(50 * time.Millisecond)
+	<-inSlow
 
 	shutdownDone := make(chan error, 1)
 	go func() {
@@ -65,7 +80,7 @@ func TestServerServesUntilShutdown(t *testing.T) {
 		defer cancel()
 		shutdownDone <- srv.Shutdown(ctx)
 	}()
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
 	close(release)
 
 	if err = <-shutdownDone; err != nil {
@@ -86,9 +101,7 @@ func TestStartFailsOnBusyAddress(t *testing.T) {
 	go func() { _ = first.Start(context.Background()) }()
 	t.Cleanup(func() { _ = first.Shutdown(context.Background()) })
 
-	for first.Addr() == nil {
-		time.Sleep(5 * time.Millisecond)
-	}
+	_ = waitAddr(t, first)
 
 	second := New(Config{Addr: first.Addr().String()}, http.NotFoundHandler())
 	if err := second.Start(context.Background()); err == nil {
@@ -105,9 +118,7 @@ func TestStartReturnsWhenContextCancelled(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- srv.Start(ctx) }()
 
-	for srv.Addr() == nil {
-		time.Sleep(5 * time.Millisecond)
-	}
+	_ = waitAddr(t, srv)
 	cancel()
 
 	select {
@@ -117,6 +128,128 @@ func TestStartReturnsWhenContextCancelled(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Start() did not return after ctx was cancelled")
+	}
+}
+
+func TestStartWaitsForInFlightRequestOnContextCancel(t *testing.T) {
+	t.Parallel()
+
+	inSlow := make(chan struct{})
+	release := make(chan struct{})
+	srv := New(Config{
+		Addr:            "127.0.0.1:0",
+		ShutdownTimeout: 5 * time.Second,
+	}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(inSlow)
+		<-release
+		_, _ = io.WriteString(w, "done")
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Start(ctx) }()
+
+	base := waitAddr(t, srv)
+
+	reqErr := make(chan error, 1)
+	go func() {
+		resp, err := httpGet(context.Background(), base+"/slow")
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		reqErr <- err
+	}()
+	<-inSlow
+
+	cancel()
+
+	select {
+	case err := <-done:
+		t.Fatalf("Start() returned early (%v) while request was still in flight", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(release)
+
+	if err := <-reqErr; err != nil {
+		t.Fatalf("in-flight request failed: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Start() = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start() did not return after in-flight request completed")
+	}
+}
+
+func TestStartForceClosesStuckRequestAfterShutdownTimeout(t *testing.T) {
+	t.Parallel()
+
+	inStuck := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+
+	srv := New(Config{
+		Addr:            "127.0.0.1:0",
+		ShutdownTimeout: 50 * time.Millisecond,
+	}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(inStuck)
+		<-release
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Start(ctx) }()
+
+	base := waitAddr(t, srv)
+
+	go func() {
+		resp, err := httpGet(context.Background(), base+"/stuck")
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-inStuck
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Start() = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start() hung past ShutdownTimeout")
+	}
+}
+
+func TestStartWithAlreadyCancelledContext(t *testing.T) {
+	t.Parallel()
+
+	srv := New(Config{Addr: "127.0.0.1:0"}, http.NotFoundHandler())
+	if srv.Addr() != nil {
+		t.Fatalf("Addr() before Start = %v, want nil", srv.Addr())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Start(cancelled) = %v, want nil", err)
+	}
+}
+
+func TestShutdownBeforeStart(t *testing.T) {
+	t.Parallel()
+
+	srv := New(Config{Addr: "127.0.0.1:0"}, http.NotFoundHandler())
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() before Start = %v, want nil", err)
+	}
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("Start() after Shutdown = %v, want nil", err)
 	}
 }
 
@@ -134,7 +267,7 @@ func TestAppStopsWhenAnotherComponentFails(t *testing.T) {
 
 	boom := errors.New("boom")
 	srv := New(Config{Addr: "127.0.0.1:0"}, http.NotFoundHandler())
-	a := app.New(slog.New(slog.NewTextHandler(io.Discard, nil)), srv, failingComponent{err: boom})
+	a := app.New(slog.New(slog.DiscardHandler), srv, failingComponent{err: boom})
 
 	done := make(chan error, 1)
 	go func() { done <- a.Run(context.Background()) }()

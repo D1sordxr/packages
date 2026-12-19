@@ -17,8 +17,10 @@ func New{{$decorator}}(base {{.Interface.Type}}) {{.Interface.Type}} {
 {{range $method := .Interface.Methods}}
 // {{$method.Name}} implements {{$.Interface.Type}}.
 func (_d *{{$decorator}}) {{$method.Name}}({{range $i, $p := $method.Params}}arg{{$i}} {{$p.Type}}, {{end}}) ({{$method.Results}}) {
+	{{- if $method.ReturnsError}}
 	const op = "{{$.Vars.OpPrefix}}.{{$method.Name}}"
-	{{$method.ResultsNames}} = _d._base.{{$method.Name}}({{range $i, $p := $method.Params}}{{if $i}}, {{end}}arg{{$i}}{{end}})
+	{{- end}}
+	{{if $method.HasResults}}{{$method.ResultsNames}} = {{end}}_d._base.{{$method.Name}}({{range $i, $p := $method.Params}}{{if $i}}, {{end}}arg{{$i}}{{end}})
 	{{- if $method.ReturnsError}}
 	if err != nil {
 		err = fmt.Errorf("%s: %w", op, err)

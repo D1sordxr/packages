@@ -27,6 +27,10 @@ type Config struct {
 func New(cfg Config, w io.Writer) (*slog.Logger, error) {
 	const op = "log.New"
 
+	if w == nil {
+		return nil, fmt.Errorf("%s: writer is nil", op)
+	}
+
 	level, err := ParseLevel(cfg.Level)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)

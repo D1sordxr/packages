@@ -69,9 +69,20 @@ func New(cfg Config, handler http.Handler) *Server {
 func (s *Server) Start(ctx context.Context) error {
 	const op = "httpserver.Server.Start"
 
+	select {
+	case <-ctx.Done():
+		return nil
+	default:
+	}
+
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.srv.Addr)
 	if err != nil {
-		return fmt.Errorf("%s: %w", op, err)
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
+			return fmt.Errorf("%s: %w", op, err)
+		}
 	}
 
 	s.mu.Lock()
@@ -80,10 +91,18 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Serve does not watch ctx: without this, a cancelled ctx (e.g. another
 	// component failed) would leave Start running and the app hanging.
-	stopWatching := context.AfterFunc(ctx, s.shutdownOnCancel)
-	defer stopWatching()
+	cancelDone := make(chan struct{})
+	stopWatching := context.AfterFunc(ctx, func() {
+		defer close(cancelDone)
+		s.shutdownOnCancel(ctx)
+	})
 
-	if err = s.srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err = s.srv.Serve(listener)
+	if !stopWatching() {
+		<-cancelDone
+	}
+
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("%s: %w", op, err)
 	}
 
@@ -102,11 +121,11 @@ func (s *Server) Addr() net.Addr {
 	return s.listener.Addr()
 }
 
-func (s *Server) shutdownOnCancel() {
-	ctx, cancel := context.WithTimeout(context.Background(), s.shutdownTimeout)
+func (s *Server) shutdownOnCancel(ctx context.Context) {
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.shutdownTimeout)
 	defer cancel()
 
-	if err := s.srv.Shutdown(ctx); err != nil {
+	if err := s.srv.Shutdown(shutdownCtx); err != nil {
 		_ = s.srv.Close()
 	}
 }

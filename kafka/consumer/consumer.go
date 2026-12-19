@@ -2,12 +2,19 @@ package consumer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
 	"github.com/segmentio/kafka-go"
 )
+
+type noopLogger struct{}
+
+func (noopLogger) Info(string)  {}
+func (noopLogger) Error(string) {}
 
 type Config struct {
 	Brokers        []string      `yaml:"brokers" binding:"required"`
@@ -31,8 +38,11 @@ type Consumer struct {
 }
 
 func NewConsumer(config *Config, topic string, handler Handler, log Logger) *Consumer {
-	if len(config.Brokers) == 0 || topic == "" {
+	if config == nil || len(config.Brokers) == 0 || topic == "" {
 		panic("invalid config data")
+	}
+	if log == nil {
+		log = noopLogger{}
 	}
 
 	reader := kafka.NewReader(kafka.ReaderConfig{
@@ -55,7 +65,7 @@ func (c *Consumer) Consume(ctx context.Context, wg *sync.WaitGroup) {
 	if wg != nil {
 		defer wg.Done()
 	}
-	defer c.log.Info("Consumer shutting down...")
+	defer c.logInfo("Consumer shutting down...")
 
 	for {
 		select {
@@ -64,19 +74,37 @@ func (c *Consumer) Consume(ctx context.Context, wg *sync.WaitGroup) {
 		default:
 			m, err := c.Reader.ReadMessage(ctx)
 			if err != nil {
-				c.log.Error(fmt.Sprintf("error reading message: %v", err))
+				if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+					return
+				}
+				c.logError(fmt.Sprintf("error reading message: %v", err))
 				continue
 			}
 
 			if err = c.Handler.Handle(ctx, m); err != nil {
-				c.log.Error(fmt.Sprintf("error processing message: %v", err))
+				c.logError(fmt.Sprintf("error processing message: %v", err))
 			}
 		}
 	}
 }
 
 func (c *Consumer) Close() {
+	if c.Reader == nil {
+		return
+	}
 	if err := c.Reader.Close(); err != nil {
-		c.log.Error(fmt.Sprintf("error closing kafka reader: %v", err))
+		c.logError(fmt.Sprintf("error closing kafka reader: %v", err))
+	}
+}
+
+func (c *Consumer) logInfo(msg string) {
+	if c.log != nil {
+		c.log.Info(msg)
+	}
+}
+
+func (c *Consumer) logError(msg string) {
+	if c.log != nil {
+		c.log.Error(msg)
 	}
 }
