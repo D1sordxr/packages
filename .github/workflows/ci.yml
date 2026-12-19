@@ -93,9 +93,9 @@ jobs:
         ports:
           - 55672:5672
         options: >-
-          --health-cmd="rabbitmq-diagnostics -q ping"
+          --health-cmd="rabbitmq-diagnostics -q check_port_connectivity"
           --health-interval=5s
-          --health-timeout=5s
+          --health-timeout=10s
           --health-retries=15
       redis:
         image: redis:7-alpine
@@ -119,4 +119,4 @@ jobs:
           PACKAGES_TEST_POSTGRES_DSN: postgres://postgres:test@localhost:55432/postgres?sslmode=disable
           PACKAGES_TEST_RABBITMQ_URL: amqp://guest:guest@localhost:55672/
           PACKAGES_TEST_REDIS_ADDR: localhost:56379
-        run: go test -race -shuffle=on -v ./postgres/tx ./rabbitmq ./redis
+        run: go test -race -shuffle=on -v ./postgres ./postgres/tx ./rabbitmq ./redis

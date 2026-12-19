@@ -6,11 +6,11 @@
 с транзакциями в контексте, RabbitMQ, Redis, HTTP-сервер, cron-воркеры, Kafka и хелперы для логирования.
 
 ```sh
-go get github.com/D1sordxr/packages@v0.4.0
+go get github.com/D1sordxr/packages@v1.0.0
 ```
 
-Требуется Go 1.27. Обновляетесь? См. [Обновление с v0.3](#обновление-с-v03) и
-[Обновление с v0.2](#обновление-с-v02).
+Требуется Go 1.27. Обновляетесь? См. [Обновление с v0.4](#обновление-с-v04),
+[Обновление с v0.3](#обновление-с-v03) и [Обновление с v0.2](#обновление-с-v02).
 
 ## Пакеты
 
@@ -25,7 +25,7 @@ go get github.com/D1sordxr/packages@v0.4.0
 | `httpserver` | `net/http`-сервер как `Component`; graceful shutdown по `Shutdown` или отмене контекста |
 | `cron` | `Worker`, запускающий группу фоновых обработчиков как один `Component` |
 | `ctxutil` | Типобезопасные значения в контексте с ключом по типу |
-| `kafka/consumer`, `kafka/producer` | Тонкие обёртки над `segmentio/kafka-go` |
+| `kafka` | `Producer` и `Consumer` (`app.Component`) поверх `segmentio/kafka-go` |
 | `log` | `*slog.Logger` из `Config`, request-scoped поля в контексте, ошибки с полями для логов |
 | `gowrap` | Шаблон `gowrap`, оборачивающий возвращаемые ошибки именем операции |
 
@@ -84,7 +84,8 @@ func run() error {
 }
 ```
 
-`postgres.Config` и `redis.Config` содержат `yaml`-теги и могут напрямую встраиваться в конфиг
+`postgres.Config`, `redis.Config`, `rabbitmq.Config`, `kafka.ProducerConfig`, `kafka.ConsumerConfig`,
+`httpserver.Config` и `log.Config` содержат `yaml`-теги и могут напрямую встраиваться в конфиг
 сервиса. Если задан `postgres.Config.DSN`, он используется вместо отдельных полей.
 
 ### Компоненты
@@ -122,7 +123,7 @@ err := txManager.WithTransaction(ctx, func(ctx context.Context) error {
 })
 ```
 
-- Ошибка или паника в `fn` откатывает транзакцию.
+- Ошибка или паника в `fn` откатывает транзакцию (с таймаутом 5s, даже если `ctx` уже отменён).
 - Вложенный `WithTransaction` присоединяется к внешней транзакции; коммитит только самый внешний вызов.
 
 ### RabbitMQ
@@ -163,6 +164,26 @@ a := app.New(log,
 )
 ```
 
+### Kafka
+
+```go
+producer, err := kafka.NewProducer(kafka.ProducerConfig{Brokers: []string{"localhost:9092"}})
+defer producer.Close()
+
+err = producer.Publish(ctx, "events", []byte("key"), []byte("payload"))
+
+consumer, err := kafka.NewConsumer(
+	kafka.ConsumerConfig{Brokers: []string{"localhost:9092"}, Topic: "events", GroupID: "workers"},
+	func(ctx context.Context, msg kgo.Message) error {
+		return handle(ctx, msg.Value) // nil -> commit offset; ошибка или паника -> без commit
+	},
+	log,
+)
+
+// Consumer реализует app.Component и дожидается завершения текущего сообщения при остановке.
+a := app.New(log, consumer)
+```
+
 ### HTTP-сервер
 
 `httpserver.Server` слушает `Config.Addr` и обслуживает запросы до вызова `Shutdown` или отмены
@@ -187,8 +208,9 @@ log.Add(ctx, "user_id", userID)
 logger.InfoContext(ctx, "request handled")
 ```
 
-`log.Wrap` прикрепляет поля к ошибке, а `log.Err(err)` выводит полное сообщение вместе с этими
-полями в виде одной группы `error`. `log.Discard()` возвращает логгер-заглушку для тестов.
+`log.Wrap` прикрепляет поля к ошибке (возвращает `nil`, если `err == nil`), а `log.Err(err)` выводит
+полное сообщение вместе с этими полями в виде одной группы `error`. `log.Discard()` возвращает
+логгер-заглушку для тестов.
 
 ### Декораторы оборачивания ошибок
 
@@ -209,6 +231,25 @@ txManager := tx.NewManagerWithErrWrap(tx.NewManager(executor))
 ```sh
 GOWRAP_TPL=$(go list -m -f '{{.Dir}}' github.com/D1sordxr/packages)/gowrap/errwrap.tmpl go generate ./...
 ```
+
+## Обновление с v0.4
+
+v1.0.0 стабилизирует публичный API всех пакетов и унифицирует `kafka` с остальной библиотекой.
+Сервисы, использующие `app`, `cron`, `ctxutil`, `httpserver`, `log`, `postgres`, `postgres/executor`
+(через `NewExecutor` / `Querier`), `postgres/tx` (через `NewManager` / `Manager`), `rabbitmq` и
+`redis`, обновляются без изменений кода, если не ссылаются напрямую на переименованные конкретные типы ниже.
+
+- **`kafka/consumer` и `kafka/producer` объединены в пакет `kafka`.** `NewProducer` и `NewConsumer`
+  возвращают ошибку вместо `panic`, `Consumer` реализует `app.Component`, `kafka.Logger` совместим
+  с `*slog.Logger`, паники в хендлере перехватываются, а offset коммитится только при `nil` от
+  `Handler` (когда задан `GroupID`). Интерфейс `IProducer` удалён.
+- **`postgres/executor`:** `ExecutorImpl` переименован в `Impl`, в интерфейс `Executor` добавлен
+  `Begin(ctx) (pgx.Tx, error)`. `NewExecutor(pool)` и `Querier` без изменений.
+- **`postgres/tx`:** `ManagerImpl` переименован в `Impl`; `WithTransaction` вызывает `Begin` через
+  `executor` и ограничивает rollback таймаутом 5s. `NewManager(executor)` и `Manager` без изменений.
+- **`ctxutil.Value`:** префикс ошибки сокращён с `pkg.ctxutil.Value` до `ctxutil.Value`.
+- **`log.Wrap`:** возвращает `nil`, если `err == nil`, и не добавляет `": "` при пустом `msg`.
+- Обновлены зависимости: `pgx/v5` v5.13.0, `amqp091-go` v1.17.0, `go-redis/v9` v9.24.1.
 
 ## Обновление с v0.3
 
@@ -256,7 +297,8 @@ go test -race -shuffle=on ./...
 golangci-lint run ./...
 ```
 
-Интеграционные тесты `postgres/tx`, `rabbitmq` и `redis` запускаются только при наличии сервисов:
+Интеграционные тесты `postgres`, `postgres/tx`, `rabbitmq` и `redis` запускаются только при наличии
+сервисов:
 
 ```sh
 docker run -d --rm --name pg -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:16-alpine
