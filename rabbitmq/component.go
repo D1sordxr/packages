@@ -37,6 +37,10 @@ func NewConnectionComponent(conn *amqp.Connection) *ConnectionComponent {
 }
 
 func (c *ConnectionComponent) Start(ctx context.Context) error {
+	if c.conn == nil {
+		return fmt.Errorf("%w: connection is nil", ErrConnectionClosed)
+	}
+
 	closed := c.conn.NotifyClose(make(chan *amqp.Error, 1))
 
 	select {
@@ -47,7 +51,7 @@ func (c *ConnectionComponent) Start(ctx context.Context) error {
 		default:
 		}
 		if ok && amqpErr != nil {
-			return fmt.Errorf("%w: %s", ErrConnectionClosed, amqpErr.Error())
+			return fmt.Errorf("%w: %w", ErrConnectionClosed, amqpErr)
 		}
 		return ErrConnectionClosed
 	case <-ctx.Done():
@@ -61,7 +65,7 @@ func (c *ConnectionComponent) Shutdown(context.Context) error {
 	var err error
 	c.stopOnce.Do(func() {
 		close(c.stop)
-		if !c.conn.IsClosed() {
+		if c.conn != nil && !c.conn.IsClosed() {
 			err = c.conn.Close()
 		}
 	})

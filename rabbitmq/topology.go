@@ -51,6 +51,10 @@ type Topology struct {
 func (t Topology) Declare(conn *amqp.Connection) error {
 	const op = "rabbitmq.Topology.Declare"
 
+	if conn == nil {
+		return fmt.Errorf("%s: connection is nil", op)
+	}
+
 	ch, err := conn.Channel()
 	if err != nil {
 		return fmt.Errorf("%s: open channel: %w", op, err)

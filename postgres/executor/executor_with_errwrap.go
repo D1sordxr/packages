@@ -34,14 +34,12 @@ func (_d *ExecutorWithErrWrap) ExecBatch(arg0 context.Context, arg1 *pgx.Batch) 
 
 // GetExecutor implements Executor.
 func (_d *ExecutorWithErrWrap) GetExecutor(arg0 context.Context) (q1 QueryExecutor) {
-	const op = "postgres.Executor.GetExecutor"
 	q1 = _d._base.GetExecutor(arg0)
 	return
 }
 
 // GetPoolExecutor implements Executor.
 func (_d *ExecutorWithErrWrap) GetPoolExecutor() (pp1 *pgxpool.Pool) {
-	const op = "postgres.Executor.GetPoolExecutor"
 	pp1 = _d._base.GetPoolExecutor()
 	return
 }

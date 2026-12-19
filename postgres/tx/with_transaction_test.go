@@ -58,11 +58,11 @@ func (f fixture) insert(ctx context.Context, v int) error {
 	return err
 }
 
-func (f fixture) count(t *testing.T) int {
+func (f fixture) count(ctx context.Context, t *testing.T) int {
 	t.Helper()
 
 	var n int
-	if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM tx_test`).Scan(&n); err != nil {
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM tx_test`).Scan(&n); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 
@@ -82,7 +82,7 @@ func TestWithTransactionCommits(t *testing.T) {
 		t.Fatalf("WithTransaction() = %v", err)
 	}
 
-	if got := f.count(t); got != 1 {
+	if got := f.count(t.Context(), t); got != 1 {
 		t.Fatalf("rows = %d, want 1", got)
 	}
 }
@@ -100,7 +100,7 @@ func TestWithTransactionRollsBackOnError(t *testing.T) {
 		t.Fatalf("WithTransaction() = %v, want %v", err, errBoom)
 	}
 
-	if got := f.count(t); got != 0 {
+	if got := f.count(t.Context(), t); got != 0 {
 		t.Fatalf("rows = %d, want 0", got)
 	}
 }
@@ -117,7 +117,7 @@ func TestWithTransactionRollsBackOnPanic(t *testing.T) {
 		})
 	}()
 
-	if got := f.count(t); got != 0 {
+	if got := f.count(t.Context(), t); got != 0 {
 		t.Fatalf("rows = %d, want 0", got)
 	}
 }
@@ -137,7 +137,7 @@ func TestNestedWithTransactionJoinsOuter(t *testing.T) {
 		}
 
 		// The nested call must not commit: nothing is visible outside yet.
-		if got := f.count(t); got != 0 {
+		if got := f.count(ctx, t); got != 0 {
 			t.Errorf("rows visible before outer commit = %d, want 0", got)
 		}
 
@@ -147,7 +147,7 @@ func TestNestedWithTransactionJoinsOuter(t *testing.T) {
 		t.Fatalf("WithTransaction() = %v", err)
 	}
 
-	if got := f.count(t); got != 2 {
+	if got := f.count(t.Context(), t); got != 2 {
 		t.Fatalf("rows = %d, want 2", got)
 	}
 }
@@ -166,7 +166,7 @@ func TestNestedErrorRollsBackOuter(t *testing.T) {
 		t.Fatalf("WithTransaction() = %v, want %v", err, errBoom)
 	}
 
-	if got := f.count(t); got != 0 {
+	if got := f.count(t.Context(), t); got != 0 {
 		t.Fatalf("rows = %d, want 0", got)
 	}
 }

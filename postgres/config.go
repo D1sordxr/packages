@@ -3,6 +3,7 @@ package postgres
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"time"
@@ -38,6 +39,8 @@ func (c *Config) ConnectionString() string {
 	host := c.Host
 	if c.Port != 0 {
 		host = net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	} else if addr, err := netip.ParseAddr(host); err == nil && addr.Is6() {
+		host = "[" + host + "]"
 	}
 
 	// url.URL escapes credentials and the database name, so values with
@@ -48,7 +51,11 @@ func (c *Config) ConnectionString() string {
 		Path:   "/" + c.Database,
 	}
 	if c.User != "" {
-		u.User = url.UserPassword(c.User, c.Password)
+		if c.Password != "" {
+			u.User = url.UserPassword(c.User, c.Password)
+		} else {
+			u.User = url.User(c.User)
+		}
 	}
 	if c.SSLMode != "" {
 		u.RawQuery = url.Values{"sslmode": {c.SSLMode}}.Encode()

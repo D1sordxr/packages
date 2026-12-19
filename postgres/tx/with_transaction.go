@@ -3,9 +3,12 @@ package tx
 import (
 	"context"
 	"errors"
+	"time"
 
 	exec "github.com/D1sordxr/packages/postgres/executor"
 )
+
+const rollbackTimeout = 5 * time.Second
 
 // WithTransaction runs fn in a transaction stored in ctx.
 //
@@ -26,9 +29,17 @@ func (m *ManagerImpl) WithTransaction(ctx context.Context, fn func(context.Conte
 		return err
 	}
 
-	// After a successful Commit, Rollback returns pgx.ErrTxClosed, which is ignored.
-	// WithoutCancel: the rollback must reach the database even if ctx is cancelled.
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	committed := false
+	// WithoutCancel: the rollback must reach the database even if ctx is cancelled,
+	// bounded by rollbackTimeout so a dead connection cannot hang indefinitely.
+	defer func() {
+		if committed {
+			return
+		}
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollbackCtx)
+	}()
 
 	ctxWithTx, err := m.InjectTxExecutor(ctx, tx)
 	if err != nil {
@@ -39,5 +50,10 @@ func (m *ManagerImpl) WithTransaction(ctx context.Context, fn func(context.Conte
 		return err
 	}
 
-	return tx.Commit(ctx)
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	committed = true
+
+	return nil
 }

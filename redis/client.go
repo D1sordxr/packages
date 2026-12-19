@@ -11,6 +11,10 @@ import (
 func NewClient(ctx context.Context, cfg *Config) (*goredis.Client, error) {
 	const op = "redis.NewClient"
 
+	if cfg == nil {
+		return nil, fmt.Errorf("%s: config is nil", op)
+	}
+
 	client := goredis.NewClient(&goredis.Options{
 		Addr:         cfg.Addr,
 		Username:     cfg.Username,

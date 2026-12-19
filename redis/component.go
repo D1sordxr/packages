@@ -28,7 +28,9 @@ type ClientComponent struct {
 	log      Logger
 	interval time.Duration
 
-	stop     chan struct{}
+	mu       sync.Mutex
+	stopped  bool
+	cancel   context.CancelFunc
 	stopOnce sync.Once
 }
 
@@ -43,23 +45,34 @@ func NewClientComponent(client goredis.UniversalClient, log Logger, interval tim
 		client:   client,
 		log:      log,
 		interval: interval,
-		stop:     make(chan struct{}),
 	}
 }
 
 func (c *ClientComponent) Start(ctx context.Context) error {
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return nil
+	}
+	c.cancel = cancelRun
+	c.mu.Unlock()
+
 	ticker := time.NewTicker(c.interval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
-			if err := c.ping(ctx); err != nil {
+			if c.client == nil {
+				continue
+			}
+			if err := c.ping(runCtx); err != nil && runCtx.Err() == nil && c.log != nil {
 				c.log.Error("redis health check failed", "error", err.Error())
 			}
-		case <-ctx.Done():
-			return nil
-		case <-c.stop:
+		case <-runCtx.Done():
 			return nil
 		}
 	}
@@ -68,8 +81,17 @@ func (c *ClientComponent) Start(ctx context.Context) error {
 func (c *ClientComponent) Shutdown(context.Context) error {
 	var err error
 	c.stopOnce.Do(func() {
-		close(c.stop)
-		err = c.client.Close()
+		c.mu.Lock()
+		c.stopped = true
+		cancel := c.cancel
+		c.mu.Unlock()
+
+		if cancel != nil {
+			cancel()
+		}
+		if c.client != nil {
+			err = c.client.Close()
+		}
 	})
 
 	return err

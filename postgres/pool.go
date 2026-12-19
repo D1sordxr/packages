@@ -11,6 +11,10 @@ import (
 func NewPool(ctx context.Context, cfg *Config) (*pgxpool.Pool, error) {
 	const op = "postgres.NewPool"
 
+	if cfg == nil {
+		return nil, fmt.Errorf("%s: config is nil", op)
+	}
+
 	poolCfg, err := pgxpool.ParseConfig(cfg.ConnectionString())
 	if err != nil {
 		return nil, fmt.Errorf("%s: parse config: %w", op, err)
@@ -27,6 +31,9 @@ func NewPool(ctx context.Context, cfg *Config) (*pgxpool.Pool, error) {
 	}
 	if cfg.MaxConnIdleTime > 0 {
 		poolCfg.MaxConnIdleTime = cfg.MaxConnIdleTime
+	}
+	if cfg.ConnectTimeout > 0 {
+		poolCfg.ConnConfig.ConnectTimeout = cfg.ConnectTimeout
 	}
 
 	timeout := cfg.ConnectTimeout

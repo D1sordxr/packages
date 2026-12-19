@@ -29,12 +29,17 @@ const HeaderPublishSeq = "x-publish-seq"
 type Publisher struct {
 	conn *amqp.Connection
 
-	mu sync.Mutex
-	cc *confirmChannel
+	mu     sync.Mutex
+	cc     *confirmChannel
+	closed bool
 }
 
 func NewPublisher(conn *amqp.Connection) (*Publisher, error) {
 	const op = "rabbitmq.NewPublisher"
+
+	if conn == nil {
+		return nil, fmt.Errorf("%s: connection is nil", op)
+	}
 
 	p := &Publisher{conn: conn}
 	if _, err := p.channel(); err != nil {
@@ -46,6 +51,10 @@ func NewPublisher(conn *amqp.Connection) (*Publisher, error) {
 
 func (p *Publisher) Publish(ctx context.Context, exchange, routingKey string, msg amqp.Publishing) error {
 	const op = "rabbitmq.Publisher.Publish"
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
 
 	cc, seq, done, err := p.publish(ctx, exchange, routingKey, msg)
 	if err != nil {
@@ -102,7 +111,11 @@ func (p *Publisher) publish(
 // channel returns an open confirm-mode channel; p.mu must be held,
 // except in the constructor.
 func (p *Publisher) channel() (*confirmChannel, error) {
-	if p.cc != nil && !p.cc.ch.IsClosed() {
+	if p.closed {
+		return nil, ErrChannelClosed
+	}
+
+	if p.cc != nil && !p.cc.ch.IsClosed() && !p.cc.isClosed() {
 		return p.cc, nil
 	}
 
@@ -119,6 +132,7 @@ func (p *Publisher) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	p.closed = true
 	if p.cc == nil || p.cc.ch.IsClosed() {
 		return nil
 	}
@@ -187,10 +201,17 @@ func (cc *confirmChannel) forget(seq uint64) {
 	delete(cc.pending, seq)
 }
 
+func (cc *confirmChannel) isClosed() bool {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+
+	return cc.closed
+}
+
 // listen must keep draining both channels: the library blocks its reader
 // until each confirmation and return is received.
 func (cc *confirmChannel) listen(confirms <-chan amqp.Confirmation, returns <-chan amqp.Return) {
-	for confirms != nil {
+	for confirms != nil || returns != nil {
 		select {
 		case r, ok := <-returns:
 			if !ok {
@@ -201,6 +222,7 @@ func (cc *confirmChannel) listen(confirms <-chan amqp.Confirmation, returns <-ch
 		case c, ok := <-confirms:
 			if !ok {
 				confirms = nil
+				cc.failAll()
 				continue
 			}
 			cc.resolve(c)
@@ -212,14 +234,14 @@ func (cc *confirmChannel) listen(confirms <-chan amqp.Confirmation, returns <-ch
 
 func (cc *confirmChannel) markReturned(r amqp.Return) {
 	seq, ok := r.Headers[HeaderPublishSeq].(int64)
-	if !ok {
+	if !ok || seq < 0 {
 		return
 	}
 
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 
-	if p, found := cc.pending[uint64(seq)]; found { //nolint:gosec // set from a uint64 by publish
+	if p, found := cc.pending[uint64(seq)]; found {
 		p.returned = &r
 	}
 }

@@ -15,5 +15,5 @@ type Executor interface {
 	GetPoolExecutor() *pgxpool.Pool
 	GetTxExecutor(ctx context.Context) (pgx.Tx, error)
 	InjectTxExecutor(ctx context.Context, tx pgx.Tx) (context.Context, error)
-	ExecBatch(ctx context.Context, batch *pgx.Batch) error
+	ExecBatch(ctx context.Context, batch *pgx.Batch) (err error)
 }

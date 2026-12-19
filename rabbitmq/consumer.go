@@ -29,6 +29,10 @@ type ConsumerConfig struct {
 	Prefetch int
 }
 
+type noopLogger struct{}
+
+func (noopLogger) Error(string, ...any) {}
+
 // Consumer runs a Handler over a queue (app.Component). Start blocks until
 // ctx is cancelled or Shutdown is called; deliveries already received are
 // handled to completion before Start returns.
@@ -40,10 +44,9 @@ type Consumer struct {
 
 	mu       sync.Mutex
 	ch       *amqp.Channel // set once subscribed
+	stopped  bool
 	finished chan struct{} // closed when Start returns after subscribing
-
 	stop     chan struct{}
-	stopOnce sync.Once
 }
 
 func NewConsumer(conn *amqp.Connection, cfg ConsumerConfig, handler Handler, log Logger) *Consumer {
@@ -52,6 +55,9 @@ func NewConsumer(conn *amqp.Connection, cfg ConsumerConfig, handler Handler, log
 	}
 	if cfg.Tag == "" {
 		cfg.Tag = cfg.Queue + "-" + rand.Text()
+	}
+	if log == nil {
+		log = noopLogger{}
 	}
 
 	return &Consumer{
@@ -67,9 +73,16 @@ func NewConsumer(conn *amqp.Connection, cfg ConsumerConfig, handler Handler, log
 func (c *Consumer) Start(ctx context.Context) error {
 	const op = "rabbitmq.Consumer.Start"
 
-	deliveries, err := c.subscribe()
+	if c.conn == nil {
+		return fmt.Errorf("%s: queue %q: connection is nil", op, c.cfg.Queue)
+	}
+
+	deliveries, err := c.subscribe(ctx)
 	if err != nil {
 		return fmt.Errorf("%s: queue %q: %w", op, c.cfg.Queue, err)
+	}
+	if deliveries == nil {
+		return nil
 	}
 	defer close(c.finished)
 	defer c.closeChannel()
@@ -100,6 +113,8 @@ func (c *Consumer) Start(ctx context.Context) error {
 		select {
 		case <-c.stop:
 			return nil
+		case <-ctx.Done():
+			return nil
 		default:
 			return fmt.Errorf("%s: queue %q: %w", op, c.cfg.Queue, ErrDeliveriesClosed)
 		}
@@ -113,9 +128,13 @@ func (c *Consumer) Start(ctx context.Context) error {
 	return nil
 }
 
-func (c *Consumer) subscribe() (<-chan amqp.Delivery, error) {
+func (c *Consumer) subscribe(ctx context.Context) (<-chan amqp.Delivery, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if c.stopped || ctx.Err() != nil {
+		return nil, nil
+	}
 
 	ch, err := c.conn.Channel()
 	if err != nil {
@@ -168,7 +187,9 @@ func (c *Consumer) cancel() {
 	defer c.mu.Unlock()
 
 	if c.ch != nil && !c.ch.IsClosed() {
-		_ = c.ch.Cancel(c.cfg.Tag, false)
+		if err := c.ch.Cancel(c.cfg.Tag, false); err != nil {
+			_ = c.ch.Close()
+		}
 	}
 }
 
@@ -184,13 +205,15 @@ func (c *Consumer) closeChannel() {
 // Shutdown stops consuming and waits, within ctx, for the deliveries already
 // received to be handled.
 func (c *Consumer) Shutdown(ctx context.Context) error {
-	c.stopOnce.Do(func() { close(c.stop) })
-
 	c.mu.Lock()
+	if !c.stopped {
+		c.stopped = true
+		close(c.stop)
+	}
 	subscribed := c.ch != nil
 	c.mu.Unlock()
 	if !subscribed {
-		// Start has not subscribed yet; if it does, it sees stop and returns.
+		// Start has not subscribed yet; if it does, it sees stopped and returns.
 		return nil
 	}
 

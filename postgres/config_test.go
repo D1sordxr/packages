@@ -29,6 +29,21 @@ func TestConfigConnectionString(t *testing.T) {
 			cfg:  Config{Host: "pg", Port: 5432, Database: "db", User: "u", Password: "p", SSLMode: "disable"},
 			want: "postgres://u:p@pg:5432/db?sslmode=disable",
 		},
+		{
+			name: "user without password and default port",
+			cfg:  Config{Host: "pg", Database: "db", User: "u"},
+			want: "postgres://u@pg/db",
+		},
+		{
+			name: "ipv6 without port",
+			cfg:  Config{Host: "::1", Database: "db", User: "u", Password: "p"},
+			want: "postgres://u:p@[::1]/db",
+		},
+		{
+			name: "ipv6 with port",
+			cfg:  Config{Host: "::1", Port: 5432, Database: "db", User: "u", Password: "p"},
+			want: "postgres://u:p@[::1]:5432/db",
+		},
 	}
 
 	for _, tt := range tests {
@@ -64,5 +79,18 @@ func TestConfigConnectionStringEscapesValues(t *testing.T) {
 		conn.User != cfg.User || conn.Password != cfg.Password {
 		t.Fatalf("parsed = host %q port %d db %q user %q password %q, want %+v",
 			conn.Host, conn.Port, conn.Database, conn.User, conn.Password, cfg)
+	}
+}
+
+func TestConfigConnectionStringIPv6Parses(t *testing.T) {
+	t.Parallel()
+
+	cfg := Config{Host: "::1", Database: "app", User: "u"}
+	parsed, err := pgxpool.ParseConfig(cfg.ConnectionString())
+	if err != nil {
+		t.Fatalf("ParseConfig(%q) = %v", cfg.ConnectionString(), err)
+	}
+	if parsed.ConnConfig.Host != "::1" || parsed.ConnConfig.Port != 5432 || parsed.ConnConfig.Database != "app" {
+		t.Fatalf("parsed = host %q port %d db %q", parsed.ConnConfig.Host, parsed.ConnConfig.Port, parsed.ConnConfig.Database)
 	}
 }

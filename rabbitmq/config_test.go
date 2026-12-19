@@ -3,6 +3,8 @@ package rabbitmq
 import (
 	"testing"
 	"time"
+
+	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 func TestConfigConnectionString(t *testing.T) {
@@ -28,14 +30,38 @@ func TestConfigConnectionString(t *testing.T) {
 			cfg:  Config{Host: "rabbit", Port: 5672, Username: "admin", Password: "p@ss/word", VHost: "orders"},
 			want: "amqp://admin:p%40ss%2Fword@rabbit:5672/orders",
 		},
+		{
+			name: "zero port omits port",
+			cfg:  Config{Host: "rabbit", Username: "admin", Password: "secret"},
+			want: "amqp://admin:secret@rabbit/",
+		},
+		{
+			name: "empty credentials",
+			cfg:  Config{Host: "rabbit", Port: 5672},
+			want: "amqp://rabbit:5672/",
+		},
+		{
+			name: "user without password",
+			cfg:  Config{Host: "rabbit", Username: "admin"},
+			want: "amqp://admin@rabbit/",
+		},
+		{
+			name: "ipv6 without port",
+			cfg:  Config{Host: "::1", Username: "admin", Password: "secret"},
+			want: "amqp://admin:secret@[::1]/",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := tt.cfg.ConnectionString(); got != tt.want {
+			got := tt.cfg.ConnectionString()
+			if got != tt.want {
 				t.Fatalf("ConnectionString() = %q, want %q", got, tt.want)
+			}
+			if _, err := amqp.ParseURI(got); err != nil {
+				t.Fatalf("amqp.ParseURI(%q) = %v", got, err)
 			}
 		})
 	}

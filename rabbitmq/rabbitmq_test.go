@@ -3,7 +3,6 @@ package rabbitmq_test
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"os"
 	"sync"
@@ -20,7 +19,7 @@ import (
 const urlEnv = "PACKAGES_TEST_RABBITMQ_URL"
 
 func testLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+	return slog.New(slog.DiscardHandler)
 }
 
 func dial(t *testing.T) *amqp.Connection {
@@ -112,13 +111,13 @@ func consume(t *testing.T, conn *amqp.Connection, queue string, handler rabbitmq
 	})
 }
 
-func receive(t *testing.T, ch <-chan string, timeout time.Duration) string {
+func receive(t *testing.T, ch <-chan string) string {
 	t.Helper()
 
 	select {
 	case body := <-ch:
 		return body
-	case <-time.After(timeout):
+	case <-time.After(5 * time.Second):
 		t.Fatal("no message received")
 		return ""
 	}
@@ -138,7 +137,7 @@ func TestPublishConsume(t *testing.T) {
 		t.Fatalf("Publish() = %v", err)
 	}
 
-	if body := receive(t, got, 5*time.Second); body != "hello" {
+	if body := receive(t, got); body != "hello" {
 		t.Fatalf("body = %q, want hello", body)
 	}
 }
@@ -160,7 +159,7 @@ func TestDelayQueueDeadLettersIntoMain(t *testing.T) {
 		t.Fatalf("Publish() = %v", err)
 	}
 
-	if body := receive(t, got, 5*time.Second); body != "later" {
+	if body := receive(t, got); body != "later" {
 		t.Fatalf("body = %q, want later", body)
 	}
 	if elapsed := time.Since(start); elapsed < ttl {
@@ -193,7 +192,7 @@ func TestHandlerErrorRejectsToDeadLetter(t *testing.T) {
 		}
 	}
 
-	received := map[string]bool{receive(t, got, 5*time.Second): true, receive(t, got, 5*time.Second): true}
+	received := map[string]bool{receive(t, got): true, receive(t, got): true}
 	if !received["error"] || !received["panic"] {
 		t.Fatalf("dead-lettered = %v, want error and panic", received)
 	}

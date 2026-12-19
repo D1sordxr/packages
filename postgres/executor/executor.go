@@ -30,7 +30,7 @@ func NewExecutor(pool *pgxpool.Pool) *ExecutorImpl {
 }
 
 func (e *ExecutorImpl) GetExecutor(ctx context.Context) QueryExecutor {
-	if tx, err := e.GetTxExecutor(ctx); err == nil {
+	if tx, ok := ctxutil.Lookup[pgx.Tx](ctx); ok {
 		return tx
 	}
 	return e.pool
@@ -52,18 +52,30 @@ func (e *ExecutorImpl) GetTxExecutor(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (e *ExecutorImpl) InjectTxExecutor(ctx context.Context, tx pgx.Tx) (context.Context, error) {
-	if _, err := e.GetTxExecutor(ctx); err == nil {
+	if tx == nil {
+		return ctx, errors.New("transaction is nil")
+	}
+	if _, ok := ctxutil.Lookup[pgx.Tx](ctx); ok {
 		return ctx, fmt.Errorf("%T already exists in context", tx)
 	}
 	return ctxutil.WithValue[pgx.Tx](ctx, tx), nil
 }
 
-func (e *ExecutorImpl) ExecBatch(ctx context.Context, batch *pgx.Batch) error {
+func (e *ExecutorImpl) ExecBatch(ctx context.Context, batch *pgx.Batch) (err error) {
+	if batch == nil || batch.Len() == 0 {
+		return nil
+	}
+
 	br := e.GetExecutor(ctx).SendBatch(ctx, batch)
-	defer func() { _ = br.Close() }()
+	defer func() {
+		closeErr := br.Close()
+		if err == nil {
+			err = closeErr
+		}
+	}()
 
 	for range batch.Len() {
-		if _, err := br.Exec(); err != nil {
+		if _, err = br.Exec(); err != nil {
 			return err
 		}
 	}

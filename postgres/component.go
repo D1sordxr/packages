@@ -28,7 +28,9 @@ type PoolComponent struct {
 	log      Logger
 	interval time.Duration
 
-	stop     chan struct{}
+	mu       sync.Mutex
+	stopped  bool
+	cancel   context.CancelFunc
 	stopOnce sync.Once
 }
 
@@ -43,23 +45,34 @@ func NewPoolComponent(pool *pgxpool.Pool, log Logger, interval time.Duration) *P
 		pool:     pool,
 		log:      log,
 		interval: interval,
-		stop:     make(chan struct{}),
 	}
 }
 
 func (c *PoolComponent) Start(ctx context.Context) error {
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return nil
+	}
+	c.cancel = cancelRun
+	c.mu.Unlock()
+
 	ticker := time.NewTicker(c.interval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
-			if err := c.ping(ctx); err != nil {
+			if c.pool == nil {
+				continue
+			}
+			if err := c.ping(runCtx); err != nil && runCtx.Err() == nil && c.log != nil {
 				c.log.Error("postgres health check failed", "error", err.Error())
 			}
-		case <-ctx.Done():
-			return nil
-		case <-c.stop:
+		case <-runCtx.Done():
 			return nil
 		}
 	}
@@ -67,8 +80,17 @@ func (c *PoolComponent) Start(ctx context.Context) error {
 
 func (c *PoolComponent) Shutdown(context.Context) error {
 	c.stopOnce.Do(func() {
-		close(c.stop)
-		c.pool.Close()
+		c.mu.Lock()
+		c.stopped = true
+		cancel := c.cancel
+		c.mu.Unlock()
+
+		if cancel != nil {
+			cancel()
+		}
+		if c.pool != nil {
+			c.pool.Close()
+		}
 	})
 
 	return nil

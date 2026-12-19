@@ -4,6 +4,7 @@ package rabbitmq
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -36,12 +37,25 @@ func (c *Config) ConnectionString() string {
 		return c.URL
 	}
 
+	host := c.Host
+	if c.Port != 0 {
+		host = net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	} else if addr, err := netip.ParseAddr(host); err == nil && addr.Is6() {
+		host = "[" + host + "]"
+	}
+
 	u := url.URL{
 		Scheme: "amqp",
-		User:   url.UserPassword(c.Username, c.Password),
-		Host:   net.JoinHostPort(c.Host, strconv.Itoa(c.Port)),
+		Host:   host,
 		// An empty path selects the default vhost "/".
 		Path: "/" + strings.TrimPrefix(c.VHost, "/"),
+	}
+	if c.Username != "" || c.Password != "" {
+		if c.Password != "" {
+			u.User = url.UserPassword(c.Username, c.Password)
+		} else {
+			u.User = url.User(c.Username)
+		}
 	}
 
 	return u.String()
