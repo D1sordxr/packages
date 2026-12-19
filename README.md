@@ -2,37 +2,59 @@
 
 English · [Русский](README.ru.md)
 
-Reusable infrastructure for Go services: application lifecycle, PostgreSQL pool with
-context-bound transactions, RabbitMQ, Redis, HTTP server, cron workers, Kafka and logging helpers.
+> Reusable Go infrastructure library: concurrent component lifecycle with reverse-order graceful shutdown, PostgreSQL pool with context-bound transactions, confirming RabbitMQ publisher & consumer, Redis client, Kafka producer & consumer, HTTP server, cron worker, typed context helpers, and `slog`-based logging.
 
-```sh
+[![CI](https://img.shields.io/github/actions/workflow/status/D1sordxr/packages/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/D1sordxr/packages/actions/workflows/ci.yml)
+![Go](https://img.shields.io/badge/Go%201.27-00ADD8?style=flat-square&logo=go&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white)
+![RabbitMQ](https://img.shields.io/badge/RabbitMQ-FF6600?style=flat-square&logo=rabbitmq&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-DC382D?style=flat-square&logo=redis&logoColor=white)
+![Kafka](https://img.shields.io/badge/Kafka-231F20?style=flat-square&logo=apachekafka&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-4c1?style=flat-square)
+
+```bash
 go get github.com/D1sordxr/packages@v1.0.0
 ```
 
-Requires Go 1.27. Upgrading? See [Upgrading from v0.4](#upgrading-from-v04),
-[Upgrading from v0.3](#upgrading-from-v03) and [Upgrading from v0.2](#upgrading-from-v02).
+Requires **Go 1.27**. Upgrading from an earlier version? See [Upgrading](#upgrading).
 
 ## Packages
 
 | Package | Purpose |
 |---|---|
-| `app` | Runs `Component`s concurrently, stops them in reverse order with a timeout |
-| `postgres` | `pgxpool` construction from `Config`, `PoolComponent` for health checks and graceful close |
-| `postgres/executor` | Resolves the query executor from context: the active transaction or the pool |
-| `postgres/tx` | Transaction manager: `WithTransaction(ctx, fn)` |
-| `rabbitmq` | Connection with retries, topology declaration, confirming `Publisher`, `Consumer` and `ConnectionComponent` |
-| `redis` | `go-redis` client construction from `Config`, `ClientComponent` for health checks and graceful close |
-| `httpserver` | `net/http` server as a `Component`; graceful shutdown on `Shutdown` or when its context is cancelled |
-| `cron` | `Worker` that runs a group of background handlers as one `Component` |
-| `ctxutil` | Type-safe context values keyed by type |
-| `kafka` | `Producer` and `app.Component`-compatible `Consumer` over `segmentio/kafka-go` |
-| `log` | `*slog.Logger` from `Config`, request-scoped fields carried in the context, errors with log fields |
-| `gowrap` | `gowrap` template that wraps returned errors with the operation name |
+| [app](app) | Runs `Component`s concurrently and stops them in reverse order within a shutdown timeout |
+| [postgres](postgres) | `pgxpool` construction from `Config` and `PoolComponent` for periodic health checks and graceful close |
+| [postgres/executor](postgres/executor) | Resolves the active `pgx.Tx` from context or falls back to the pool (`Querier`, `Executor`, `ExecBatch`) |
+| [postgres/tx](postgres/tx) | Context-bound transaction manager (`WithTransaction`, nested join, panic rollback, bounded rollback timeout) |
+| [rabbitmq](rabbitmq) | Context-aware `Dial` with retries, idempotent `Topology`, mandatory confirming `Publisher`, `Consumer` and `ConnectionComponent` |
+| [redis](redis) | `go-redis` client construction from `Config` and `ClientComponent` for health checks and graceful close |
+| [kafka](kafka) | `Producer` and `app.Component`-compatible `Consumer` over `segmentio/kafka-go` |
+| [httpserver](httpserver) | `net/http` server as an `app.Component` with graceful drain on `Shutdown` or `Start` context cancel |
+| [cron](cron) | `Worker` running a group of background handlers as one `app.Component` |
+| [ctxutil](ctxutil) | Type-safe context values keyed by type (`WithValue`, zero-alloc `Lookup`, `Value`) |
+| [log](log) | `*slog.Logger` builder, mutable request-scoped context fields (`Inject`/`Add`), and field-carrying errors (`Wrap`/`Err`) |
+| [gowrap](gowrap) | `gowrap` template wrapping returned errors with operation names while preserving `errors.Is` / `errors.As` |
+
+## Key decisions
+
+- **One lifecycle contract.** Every long-running resource (`httpserver.Server`, `postgres.PoolComponent`, `redis.ClientComponent`, `rabbitmq.ConnectionComponent`, `rabbitmq.Consumer`, `kafka.Consumer`, `cron.Worker`) implements `app.Component`. `app.App` starts them concurrently, triggers shutdown immediately when any component fails or `ctx` cancels, and stops them in reverse registration order.
+- **No global loggers.** Every package accepts a narrow `Logger` interface satisfied directly by `*slog.Logger`. `log` builds standard `*slog.Logger` instances with a `slog.Handler` middleware that injects context fields.
+- **Transactions travel in `context.Context`.** Repositories depend on the narrow `executor.Querier`, while use cases depend on `tx.Manager`. Calling `WithTransaction` inside another joins the outer transaction; errors and panics trigger a rollback bounded to 5s via `context.WithoutCancel(ctx)`.
+- **Zero-alloc hot paths.** `ctxutil.Lookup` does not allocate on cache/context misses, keeping `executor.GetExecutor` (outside a transaction) and `log.Fields` (without `Inject`) allocation-free.
+- **Safe delivery defaults.** `rabbitmq.Publisher` publishes as `mandatory` in confirm mode and matches `basic.return` to `basic.ack` per message so unroutable messages return `ErrUnroutable`. `kafka.Consumer` uses `FetchMessage` + explicit `CommitMessages` only when the handler returns `nil` (with `GroupID` set), and both consumers recover handler panics and drain in-flight messages on shutdown.
+- **Config structs carry `yaml` tags.** `postgres.Config`, `redis.Config`, `rabbitmq.Config`, `kafka.ProducerConfig`, `kafka.ConsumerConfig`, `httpserver.Config` and `log.Config` embed cleanly into service configs; connection URLs escape credentials and bracket IPv6 hosts.
 
 ## Usage
 
 ```go
 import (
+	"context"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
 	"github.com/D1sordxr/packages/app"
 	"github.com/D1sordxr/packages/httpserver"
 	"github.com/D1sordxr/packages/postgres"
@@ -84,10 +106,6 @@ func run() error {
 }
 ```
 
-`postgres.Config`, `redis.Config`, `rabbitmq.Config`, `kafka.ProducerConfig`, `kafka.ConsumerConfig`,
-`httpserver.Config` and `log.Config` carry `yaml` tags, so they can be embedded into a service
-config as is. `postgres.Config.DSN`, when set, is used instead of the separate fields.
-
 ### Components
 
 ```go
@@ -97,13 +115,9 @@ type Component interface {
 }
 ```
 
-`App` stops when `ctx` is cancelled, when any component returns an error, or when all
-components exit on their own. `app.Logger` is satisfied by `*slog.Logger`.
+`App` stops when `ctx` is cancelled, when any component returns an error, or when all components exit on their own.
 
 ### Transactions
-
-Repositories take the executor bound to the current context, so the same code works
-inside and outside a transaction:
 
 ```go
 type Repo struct{ q exec.Querier }
@@ -122,9 +136,6 @@ err := txManager.WithTransaction(ctx, func(ctx context.Context) error {
 	return other.Do(ctx) // nested WithTransaction calls join this transaction
 })
 ```
-
-- An error or panic in `fn` rolls the transaction back (with a bounded 5s timeout even if `ctx` is cancelled).
-- A nested `WithTransaction` joins the outer transaction; only the outermost call commits.
 
 ### RabbitMQ
 
@@ -180,24 +191,16 @@ consumer, err := kafka.NewConsumer(
 	log,
 )
 
-// Consumer implements app.Component and finishes the in-flight message on shutdown.
 a := app.New(log, consumer)
 ```
 
 ### HTTP server
 
-`httpserver.Server` listens on `Config.Addr` and serves until `Shutdown` is called or the
-context passed to `Start` is cancelled. Either way it stops accepting connections and waits
-for active requests: `Shutdown` within its ctx deadline, a cancelled `Start` within
-`Config.ShutdownTimeout` (10s by default). `ReadHeaderTimeout` defaults to 5s; other
-timeouts are off unless set. `Addr()` returns the bound address, handy with `":0"` in tests.
+`httpserver.Server` listens on `Config.Addr` and serves until `Shutdown` is called or the context passed to `Start` is cancelled. Both stop accepting connections and wait for active requests: `Shutdown` within its `ctx` deadline, a cancelled `Start` within `Config.ShutdownTimeout` (10s by default). `ReadHeaderTimeout` defaults to 5s; other timeouts are off unless set. `Addr()` returns the bound address, handy with `":0"` in tests.
 
 ### Logging
 
-`log.New` builds a `*slog.Logger` (JSON or text) whose handler appends the fields stored in
-the context to every record logged with a `*Context` method. `Inject` starts a mutable set of
-fields; `Add` extends it further down the call chain, and the caller of `Inject` sees the
-additions, so a request logger can report a user id that authentication found later:
+`log.New` builds a `*slog.Logger` (JSON or text) whose handler appends context fields to every record logged with a `*Context` method. `Inject` starts a mutable field set; `Add` extends it further down the call chain, and the caller of `Inject` sees those additions too:
 
 ```go
 logger, err := log.New(log.Config{Level: "debug", Format: log.FormatText}, os.Stdout)
@@ -207,99 +210,74 @@ log.Add(ctx, "user_id", userID)
 logger.InfoContext(ctx, "request handled")
 ```
 
-`log.Wrap` attaches fields to an error (returning `nil` when `err` is `nil`), and `log.Err(err)`
-renders the full message together with those fields as one `error` group. `log.Discard()` returns
-a logger for tests.
+`log.Wrap` attaches fields to an error (returning `nil` when `err` is `nil`), and `log.Err(err)` renders the full message together with those fields as one `error` group. `log.Discard()` returns a discard logger for tests.
 
 ### Error-wrapping decorators
 
-`executor` and `tx` ship `*WithErrWrap` decorators generated from `gowrap/errwrap.tmpl`.
-They prefix errors with the operation name and keep `errors.Is` working:
+`executor` and `tx` ship `*WithErrWrap` decorators generated from [gowrap/errwrap.tmpl](gowrap/errwrap.tmpl). They prefix returned errors with the operation name and preserve `errors.Is` / `errors.As`:
 
 ```go
 executor := exec.NewExecutorWithErrWrap(exec.NewExecutor(pool))
 txManager := tx.NewManagerWithErrWrap(tx.NewManager(executor))
 ```
 
-To use the template in your own module:
+Using the template in another module:
 
 ```go
 //go:generate gowrap gen -g -p . -i UseCase -t $GOWRAP_TPL -o usecase_with_errwrap.go -v "OpPrefix=orders.UseCase"
 ```
 
-```sh
+```bash
 GOWRAP_TPL=$(go list -m -f '{{.Dir}}' github.com/D1sordxr/packages)/gowrap/errwrap.tmpl go generate ./...
 ```
 
-## Upgrading from v0.4
+## Upgrading
 
-v1.0.0 stabilizes the API across all packages and unifies `kafka` with the rest of the module.
-Services that only use `app`, `cron`, `ctxutil`, `httpserver`, `log`, `postgres`, `postgres/executor`
-(via `NewExecutor` / `Querier`), `postgres/tx` (via `NewManager` / `Manager`), `rabbitmq` and
-`redis` upgrade without code changes unless they reference the renamed concrete types below.
+### From v0.4 to v1.0
 
-- **`kafka/consumer` and `kafka/producer` are unified into `kafka`.** `NewProducer` and
-  `NewConsumer` return errors instead of panicking, `Consumer` implements `app.Component`,
-  `kafka.Logger` matches `*slog.Logger`, handler panics are recovered, and offsets are committed
-  only when `Handler` returns `nil` (when `GroupID` is set). `IProducer` is removed.
-- **`postgres/executor`:** `ExecutorImpl` is renamed to `Impl`, and `Begin(ctx) (pgx.Tx, error)`
-  is added to the `Executor` interface. `NewExecutor(pool)` and `Querier` are unchanged.
-- **`postgres/tx`:** `ManagerImpl` is renamed to `Impl`; `WithTransaction` delegates `Begin`
-  through `executor` and bounds rollbacks to 5s. `NewManager(executor)` and `Manager` are unchanged.
+`v1.0.0` stabilizes the public API across all packages and unifies `kafka` with the rest of the module. Services using `app`, `cron`, `ctxutil`, `httpserver`, `log`, `postgres`, `postgres/executor` (via `NewExecutor` / `Querier`), `postgres/tx` (via `NewManager` / `Manager`), `rabbitmq` and `redis` upgrade without code changes unless they reference the renamed concrete types below.
+
+- **`kafka/consumer` and `kafka/producer` are unified into `kafka`.** `NewProducer` and `NewConsumer` return errors instead of panicking, `Consumer` implements `app.Component`, `kafka.Logger` matches `*slog.Logger`, handler panics are recovered, and offsets are committed only when `Handler` returns `nil` (when `GroupID` is set). `IProducer` is removed.
+- **`postgres/executor`:** `ExecutorImpl` is renamed to `Impl`, and `Begin(ctx) (pgx.Tx, error)` is added to `Executor`. `NewExecutor(pool)` and `Querier` are unchanged.
+- **`postgres/tx`:** `ManagerImpl` is renamed to `Impl`; `WithTransaction` delegates `Begin` through `executor` and bounds rollbacks to 5s. `NewManager(executor)` and `Manager` are unchanged.
 - **`ctxutil.Value`:** error prefix shortened from `pkg.ctxutil.Value` to `ctxutil.Value`.
 - **`log.Wrap`:** returns `nil` when `err` is `nil`, and omits the `": "` prefix when `msg` is empty.
 - Dependencies updated to `pgx/v5` v5.13.0, `amqp091-go` v1.17.0 and `go-redis/v9` v9.24.1.
 
-## Upgrading from v0.3
+<details>
+<summary>From v0.3 to v0.4</summary>
 
-v0.4.0 replaces the zap-based `log` package with one built on `log/slog`; the rest is unchanged.
+`v0.4.0` replaced the zap-based `log` package with `log/slog`:
 
-- `log.Default`, `log.Log`, `log.Logger`, `AsyncLogger`, `LogPanic` and the `LogGRPC` adapter are
-  removed together with the zap and go-grpc-middleware dependencies. Build a `*slog.Logger` with
-  `log.New(cfg, w)` and pass it explicitly; it satisfies `app.Logger`.
-- `log.Config` keeps only `Level`, `Format` and `AddSource`. An invalid level or format is an
-  error from `New` instead of a nil logger.
-- Context fields are no longer read from string keys such as `_request_id`: store them with
-  `log.Inject` and `log.Add`. The `_debug` context switch is gone; the level is the only filter.
-- Importing the package no longer subscribes to `SIGHUP`.
-- `FieldsError` gains `Unwrap`, so `errors.As` and `errors.Is` see through it; `Origin` is
-  removed. `Wrap` no longer modifies the fields of the error it wraps.
-- `ctxutil.Lookup` returns a context value without allocating when it is missing.
-- Minimum dependency versions are raised to fix known vulnerabilities: `pgx` v5.11.0,
-  `amqp091-go` v1.15.0, `golang.org/x/text` v0.42.0.
+- Removed `log.Default`, `log.Log`, `log.Logger`, `AsyncLogger`, `LogPanic`, `LogGRPC`, zap and `go-grpc-middleware`. Build `*slog.Logger` with `log.New(cfg, w)` and pass it explicitly.
+- `log.Config` keeps `Level`, `Format` and `AddSource`; invalid values return an error from `New`.
+- Context fields are stored with `log.Inject` / `log.Add` instead of string keys (`_request_id`, `_debug`); importing `log` no longer subscribes to `SIGHUP`.
+- `FieldsError` gained `Unwrap` and dropped `Origin`; `Wrap` no longer mutates the wrapped error's fields.
+- Added zero-alloc `ctxutil.Lookup`.
 
-## Upgrading from v0.2
+</details>
 
-v0.3.0 rewrites the PostgreSQL part and raises the Go version; the rest is new.
+<details>
+<summary>From v0.2 to v0.3</summary>
 
-- **Go 1.27** is required (v0.2 declared Go 1.23).
-- **`postgres/uow` is removed.** Instead of `BeginWithTx` / `Commit` / `Rollback`, wrap the
-  work in `tx.Manager.WithTransaction(ctx, fn)`: it commits when `fn` returns nil and rolls back
-  on an error or a panic. Nested calls join the outer transaction.
-- **`postgres/executor` is rewritten.** `executor.NewManager(pool)` becomes
-  `executor.NewExecutor(pool)`; repositories call `GetExecutor(ctx)` as before and should depend
-  on the narrow `executor.Querier`. `InjectTx` / `ExtractTx` became
-  `InjectTxExecutor` / `GetTxExecutor`; batch executors are replaced by `ExecBatch(ctx, *pgx.Batch)`.
-- **`postgres.NewPool(ctx, cfg)`** returns a plain `*pgxpool.Pool` and an error, checking the
-  connection with a ping; `postgres.Pool` and `postgres.Connection` are removed. Register
-  `postgres.NewPoolComponent` with `app` to close the pool on shutdown.
-- **`postgres.Config`** gains `DSN`, `SSLMode` and pool settings; `Migration` is removed, since
-  the library does not run migrations. `ConnectionString()` now returns an escaped
-  `postgres://` URL instead of a key/value string.
-- New packages: `app`, `cron`, `ctxutil`, `httpserver`, `postgres/tx`, `rabbitmq`, `redis`,
-  `gowrap`. `kafka` and `log` are unchanged.
+`v0.3.0` rewrote the PostgreSQL layer, raised Go to 1.27, and added `app`, `cron`, `ctxutil`, `httpserver`, `postgres/tx`, `rabbitmq`, `redis` and `gowrap`:
+
+- Removed `postgres/uow` in favor of `tx.Manager.WithTransaction(ctx, fn)`.
+- Rewrote `postgres/executor`: `NewManager` → `NewExecutor`, `InjectTx`/`ExtractTx` → `InjectTxExecutor`/`GetTxExecutor`, batch executors → `ExecBatch(ctx, *pgx.Batch)`.
+- `postgres.NewPool(ctx, cfg)` returns `*pgxpool.Pool` and verifies connectivity with a ping; `postgres.Pool`, `postgres.Connection` and `Migration` were removed; `ConnectionString()` returns an escaped `postgres://` URL.
+
+</details>
 
 ## Development
 
-```sh
+```bash
 go test -race -shuffle=on ./...
 golangci-lint run ./...
 ```
 
-Integration tests of `postgres`, `postgres/tx`, `rabbitmq` and `redis` run only when the services
-are available:
+Integration tests for `postgres`, `postgres/tx`, `rabbitmq` and `redis` run when the corresponding environment variables are set:
 
-```sh
+```bash
 docker run -d --rm --name pg -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:16-alpine
 docker run -d --rm --name rabbit -p 55672:5672 rabbitmq:3-alpine
 docker run -d --rm --name redis -p 56379:6379 redis:7-alpine
@@ -310,9 +288,43 @@ PACKAGES_TEST_REDIS_ADDR='localhost:56379' \
 	go test -race -shuffle=on ./...
 ```
 
-Code generation requires [`ifacemaker`](https://github.com/vburenin/ifacemaker) and
-[`gowrap`](https://github.com/hexdigest/gowrap) in `PATH`:
+Code generation requires [`ifacemaker`](https://github.com/vburenin/ifacemaker) and [`gowrap`](https://github.com/hexdigest/gowrap) in `PATH`:
 
-```sh
+```bash
 go generate ./...
 ```
+
+## CI
+
+[ci.yml](.github/workflows/ci.yml) runs on pushes to `main` and pull requests (Go 1.27):
+
+- **Build & Test** — verifies `go mod tidy` has no diff, runs `go build ./...`, `go vet ./...`, and `go test -race -shuffle=on -covermode=atomic ./...`, and uploads the coverage artifact.
+- **Lint** — checks `gofmt -l .` and runs `golangci-lint v2.16.0` with [.golangci.yml](.golangci.yml).
+- **Integration** — spins up `postgres:16-alpine`, `rabbitmq:3-alpine` and `redis:7-alpine` service containers and runs `go test -race -shuffle=on -v ./postgres ./postgres/tx ./rabbitmq ./redis`.
+
+## Repository layout
+
+```text
+.github/workflows/     # ci.yml (build/test, lint, integration services)
+app/                   # App runner, Component and Logger interfaces
+cron/                  # Worker (app.Component) and Handler interface
+ctxutil/               # Type-keyed context helpers (WithValue, Lookup, Value)
+gowrap/                # errwrap.tmpl error-wrapping decorator template
+httpserver/            # net/http Server as an app.Component
+kafka/                 # Producer and app.Component Consumer (kafka-go)
+log/                   # slog logger builder, context handler, FieldsError
+postgres/              # Config, NewPool, PoolComponent
+  executor/            # Querier, Executor, ExecBatch, errwrap decorator
+  tx/                  # Context-bound Manager, WithTransaction, errwrap decorator
+rabbitmq/              # Dial, Topology, confirming Publisher, Consumer, ConnectionComponent
+redis/                 # Config, NewClient, ClientComponent
+.golangci.yml          # golangci-lint v2 configuration
+```
+
+## Tech
+
+Go 1.27 · log/slog · pgx v5 · amqp091-go · go-redis v9 · segmentio/kafka-go · gowrap · ifacemaker · golangci-lint v2
+
+## License
+
+MIT, see [LICENSE](LICENSE).
